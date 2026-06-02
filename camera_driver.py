@@ -41,7 +41,7 @@ import rclpy
 import yaml
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 from rclpy.node import Node
-from sensor_msgs.msg import CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 
 def default_calib_path():
@@ -64,18 +64,40 @@ def load_calibration(path):
     return K, D, w, h
 
 
-def build_undistort_maps(K, D, w_calib, h_calib, w_actual, h_actual):
-    """Cria maps para cv2.remap. Escala K se resolucao atual difere da calibracao."""
-    if (w_actual, h_actual) != (w_calib, h_calib):
-        sx = w_actual / w_calib
-        sy = h_actual / h_calib
-        K = K.copy()
-        K[0, 0] *= sx; K[0, 2] *= sx
-        K[1, 1] *= sy; K[1, 2] *= sy
+def scale_K(K, w_calib, h_calib, w_actual, h_actual):
+    """Escala a matriz K se a resolucao atual difere da da calibracao."""
+    if (w_actual, h_actual) == (w_calib, h_calib):
+        return K
+    sx = w_actual / w_calib
+    sy = h_actual / h_calib
+    K = K.copy()
+    K[0, 0] *= sx; K[0, 2] *= sx
+    K[1, 1] *= sy; K[1, 2] *= sy
+    return K
+
+
+def build_undistort_maps(K, D, w_actual, h_actual):
+    """Cria maps para cv2.remap (K ja escalada para a resolucao atual)."""
     map1, map2 = cv2.initUndistortRectifyMap(
         K, D, None, K, (w_actual, h_actual), cv2.CV_16SC2
     )
     return map1, map2
+
+
+def build_camera_info(K, D, width, height, frame_id):
+    """Monta CameraInfo (plumb_bob) a partir de K/D ja escalados."""
+    info = CameraInfo()
+    info.header.frame_id = frame_id
+    info.width = int(width)
+    info.height = int(height)
+    info.distortion_model = "plumb_bob"
+    info.d = [float(x) for x in np.asarray(D).flatten()]
+    info.k = [float(x) for x in K.flatten()]
+    info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    P = np.zeros((3, 4), dtype=np.float64)
+    P[:3, :3] = K
+    info.p = [float(x) for x in P.flatten()]
+    return info
 
 
 def apply_hsv_correction(img_bgr, h_shift, s_gain, v_gain):
@@ -143,23 +165,38 @@ class CameraDriver(Node):
             )
             raise SystemExit(1)
 
-        # Calibracao: carrega uma vez, gera maps de remap
+        # Calibracao: carrega uma vez. Usada para undistort e para CameraInfo.
         self.map1 = self.map2 = None
-        if self.undistort:
-            try:
-                K, D, w_calib, h_calib = load_calibration(self.calib_file)
+        self.camera_info = None
+        try:
+            K, D, w_calib, h_calib = load_calibration(self.calib_file)
+            K_scaled = scale_K(K, w_calib, h_calib, self.width, self.height)
+            if self.undistort:
                 self.map1, self.map2 = build_undistort_maps(
-                    K, D, w_calib, h_calib, self.width, self.height
+                    K_scaled, D, self.width, self.height
+                )
+                # Imagem retificada: sem distorcao, mesma K.
+                self.camera_info = build_camera_info(
+                    K_scaled, np.zeros(5), self.width, self.height, self.frame_id
                 )
                 self.get_logger().info(
                     "Undistort ativado. Calib: %s (calib %dx%d -> atual %dx%d)"
                     % (self.calib_file, w_calib, h_calib, self.width, self.height)
                 )
-            except Exception as e:
+            else:
+                self.camera_info = build_camera_info(
+                    K_scaled, D, self.width, self.height, self.frame_id
+                )
+        except Exception as e:
+            if self.undistort:
                 self.get_logger().fatal(
                     "Falha ao carregar calibracao %s: %s" % (self.calib_file, e)
                 )
                 raise SystemExit(1)
+            self.get_logger().warn(
+                "CameraInfo desativado (calib %s indisponivel): %s"
+                % (self.calib_file, e)
+            )
 
         self.pub_jpeg = (
             self.create_publisher(CompressedImage, "/camera/image_raw/compressed", 1)
@@ -168,6 +205,10 @@ class CameraDriver(Node):
         self.pub_raw = (
             self.create_publisher(Image, "/camera/image_raw", 1)
             if self.publish_raw else None
+        )
+        self.pub_info = (
+            self.create_publisher(CameraInfo, "/camera/camera_info", 1)
+            if self.camera_info is not None else None
         )
 
         cmd = build_camera_cmd(self.width, self.height, self.framerate, self.quality)
@@ -237,6 +278,10 @@ class CameraDriver(Node):
 
                 # Re-encode JPEG apenas se a imagem foi modificada
                 modified = self.undistort or self.hsv_correct
+
+                if self.pub_info is not None:
+                    self.camera_info.header.stamp = stamp
+                    self.pub_info.publish(self.camera_info)
 
                 if self.pub_jpeg is not None:
                     msg = CompressedImage()
