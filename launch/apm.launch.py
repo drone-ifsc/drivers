@@ -41,7 +41,10 @@ def generate_launch_description():
     config = PathJoinSubstitution([mavros_share, "launch", "apm_config.yaml"])
 
     return LaunchDescription([
-        DeclareLaunchArgument("fcu_url", default_value="/dev/ttyACM0:230400"),
+        # NOTE: libmavconn nesta versao valida o baud do serial como porta de rede
+        # (faixa 1..65535), entao baud > 65535 (115200/230400/921600) quebra com
+        # "invalid port value". Use baud <= 57600 aqui, ou faca bridge via UDP.
+        DeclareLaunchArgument("fcu_url", default_value="serial:///dev/ttyAMA0:57600"),
         DeclareLaunchArgument("gcs_url", default_value=""),
         DeclareLaunchArgument("tgt_system", default_value="1"),
         DeclareLaunchArgument("tgt_component", default_value="1"),

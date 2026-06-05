@@ -125,9 +125,9 @@ def build_camera_cmd(width, height, framerate, quality):
         "--buffer-count", "1",
         "--codec", "mjpeg",
         "--quality", str(quality),
-        "--shutter", "3000",     # obturador fixo em microssegundos
-        "--gain", "1.0",         # analog gain fixo
-        "--awb", "daylight",
+        "--shutter", "5000",     # obturador fixo em microssegundos
+        "--gain", "10.0",         # analog gain fixo
+#        "--awb", "daylight",
         "--inline",
         "-o", "-",
     ]
