@@ -13,9 +13,12 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 
 # install the camera driver as an executable node
-install(PROGRAMS
-  camera_driver.py
+install(DIRECTORY src/
   DESTINATION lib/${PROJECT_NAME}
+  FILE_PERMISSIONS 
+    OWNER_READ OWNER_WRITE OWNER_EXECUTE 
+    GROUP_READ GROUP_EXECUTE 
+    WORLD_READ WORLD_EXECUTE
 )
 
 # install calibration data used by the driver (if present)
